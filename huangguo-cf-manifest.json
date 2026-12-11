@@ -1,12 +1,12 @@
 {
   "name": "HGhub 黄果短剧插件（CloudFront 直连版）",
-  "description": "Android 本地导入请直接选择 huangguo-cf.js。主站已换成 CloudFront 源（不用代理）。",
+  "description": "Android 本地导入请直接选择 huangguo-cf.js；URL 导入用 manifest.json。",
   "plugins": [
     {
       "id": "hghub.huangguo",
       "name": "黄果短剧",
-      "version": "1.0.3",
-      "description": "主站 + 备用 CloudFront + 发布页自动发现线路，短剧/漫剧浏览、搜索与 HLS 播放。",
+      "version": "1.0.5",
+      "description": "主站 + 备用 CloudFront + 发布页线路发现；分类按上游 cate_id 与专题生成，支持默认/最新排序。",
       "url": "huangguo-cf.js"
     }
   ]

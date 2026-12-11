@@ -16,7 +16,7 @@
 export const meta = {
   id: 'hghub.huangguo',
   name: '黄果短剧',
-  version: '1.0.3',
+  version: '1.0.5',
   protocol: 1,
   kind: 'source',
   mature: true,
@@ -48,6 +48,11 @@ const PROBE_RESERVE_MS = 1000;
 const PAGE_TIMEOUT_MS = 3500;
 const PAGE_MAX_BYTES = 512 * 1024;
 const LIST_SIZE = 20;
+/* 接口请求头：meta.defaultHeaders 只作用于媒体请求，接口必须自己带，否则上游恢复校验就全挂。 */
+const API_HEADERS = {
+  Referer: 'https://545.dfyywnzli.cc/',
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+};
 
 export default hg => {
   /* ───────── 封面 AES-128-CBC 变换（与客户端 src-tauri/src/media/image.rs 一致） ───────── */
@@ -150,6 +155,7 @@ export default hg => {
         const response = await hg.http.fetch({
           url: base + path,
           query,
+          headers: API_HEADERS,
           responseType: 'json',
           timeoutMs: timeoutMs(ctx, 15000),
           signal: ctx.signal,
@@ -174,6 +180,7 @@ export default hg => {
         const response = await hg.http.fetch({
           url: base + path,
           method: 'POST',
+          headers: API_HEADERS,
           body: { json: body || {} },
           responseType: 'json',
           timeoutMs: timeoutMs(ctx, 15000),
@@ -704,25 +711,79 @@ export default hg => {
 
   /* ───────── 能力：catalog ───────── */
 
-  const CATEGORIES = [
-    { id: 'all', label: '全部短剧' },
-    { id: 'ai-duanju', label: 'AI 短剧' },
-    { id: 'ai-manju', label: 'AI 漫剧' },
+  /* 分类 = 上游真实的两个大类（cate_id 24 短剧 / 25 漫剧）+ /api/topics 的专题。
+     旧 id（all / ai-duanju / ai-manju）保留映射，老入口不会炸。 */
+  const CATE_ALIASES = { all: null, 'ai-duanju': 24, 'ai-manju': 25, short: 24, anime: 25 };
+  const BASE_CATEGORIES = [
+    { id: 'short', label: '短剧', cate: 24 },
+    { id: 'anime', label: '漫剧', cate: 25 },
   ];
-  const SORTS = [{ id: 'latest', label: '最新' }];
+  const FALLBACK_TOPICS = [
+    ['huangguoduanjuyuanchuang', '黄果短剧原创爆款'],
+    ['hot-aiduanju', '精品高分 AI 短剧'],
+    ['luanlun-aiduanju', '家庭伦理 AI 短剧'],
+    ['paranormal-aiduanju', '灵异诡事 AI 短剧'],
+    ['xiaoyuan-qingcun', '校园青春 AI 短剧'],
+    ['aimori-chongsheng', '末世重生 AI 短剧'],
+    ['baihe-nvtong', '百合女同 AI 短剧'],
+    ['xiangcun-aichengren', '田园乡村 AI 短剧'],
+    ['gufen-wuxiachuanyue', '古风穿越 AI 短剧'],
+    ['xianxia-qihuanyaoxiai', '仙侠奇幻 AI 短剧'],
+    ['tiancai-nantong', '天菜男同 AI 短剧'],
+    ['oumei-duanju', '欧美精选 AI 短剧'],
+  ];
+  const SORTS = [{ id: 'default', label: '默认' }, { id: 'new', label: '最新' }];
 
-  function getCategories() {
-    return CATEGORIES.map(category => ({ ...category, sorts: SORTS }));
+  function topicCategories(topics) {
+    return topics.map(topic => ({
+      id: `topic:${topic.slug}`,
+      label: str(topic.title) || topic.slug,
+      sorts: SORTS,
+    }));
+  }
+
+  /** 分类树是动态的：先按上游 /api/topics 生成，取不到时用内置清单兜底。 */
+  async function getCategories(params, ctx) {
+    const base = BASE_CATEGORIES.map(category => ({ id: category.id, label: category.label, sorts: SORTS }));
+    let topics = FALLBACK_TOPICS.map(([slug, title]) => ({ slug, title }));
+    try {
+      const data = await apiGet(ctx, '/api/topics', { query: { page: 1, size: 20 } });
+      const items = data && Array.isArray(data.items) ? data.items : [];
+      const live = items
+        .filter(item => item && typeof item.slug === 'string' && item.slug)
+        .map(item => ({ slug: item.slug, title: str(item.title) || item.slug }));
+      if (live.length) topics = live;
+    } catch (error) {
+      if (isControlError(error)) throw error;
+      console.warn('[huanguo] 专题列表获取失败，用内置清单：', (error && error.message) || error);
+    }
+    return [...base, ...topicCategories(topics)];
   }
 
   async function catalogList(params, ctx) {
-    const category = CATEGORIES.find(c => c.id === params.categoryId);
-    if (!category) throw new hg.PluginError('NOT_FOUND', '未知分类');
     const page = cursorPage(params);
-    const query = { page, size: LIST_SIZE };
-    if (params.sort) query.sort = params.sort;
-    const path = category.id === 'all' ? '/api/videos' : `/api/videos/category/${category.id}`;
-    const data = await apiGet(ctx, path, { query });
+    const wanted = Number(params.limit);
+    const size = Number.isInteger(wanted) && wanted > 0 ? Math.min(wanted, 100) : LIST_SIZE;
+    const query = { page, size };
+    if (params.sort && params.sort !== 'default') query.sort = params.sort;
+
+    const id = String(params.categoryId || '');
+    if (id.startsWith('topic:')) {
+      const slug = id.slice(6);
+      if (!/^[a-z0-9-]+$/.test(slug)) throw new hg.PluginError('INVALID_ARGUMENT', '无效的专题 ID');
+      const data = await apiGet(ctx, `/api/topics/${slug}`, { query });
+      const videos = data && data.videos;
+      if (!videos || !Array.isArray(videos.items)) throw new hg.PluginError('UPSTREAM_CHANGED', '专题结构已变化');
+      return pageOf({ items: videos.items, pagination: videos.pagination }, cardOf);
+    }
+
+    const known = id in CATE_ALIASES || BASE_CATEGORIES.some(category => category.id === id);
+    if (!known) throw new hg.PluginError('NOT_FOUND', '未知分类');
+    const cateId = BASE_CATEGORIES.find(category => category.id === id)
+      ? BASE_CATEGORIES.find(category => category.id === id).cate
+      : CATE_ALIASES[id];
+    if (cateId) query.cate_id = cateId;
+    const data = await apiGet(ctx, '/api/videos', { query });
     return pageOf(data, cardOf);
   }
 
